@@ -89,14 +89,17 @@ Le robot s'inspire du BRAT de Lynxmotion : un bipède à six servomoteurs, avec 
 
 ## 5. Code embarqué sur l'Arduino Mega
 
-Code en C++ Arduino, écrit sans bibliothèque de robotique (seulement `Servo.h`), organisé en couches :
+Code en C++ Arduino ([`code/brat_mega/brat_mega.ino`](code/brat_mega/brat_mega.ino)), écrit sans bibliothèque de robotique (seulement `Servo.h`), organisé en couches :
 
 - **Calibration** : chaque servo a ses propres paramètres pour convertir un angle logique en commande réelle, avec des limites de sécurité.
-- **Interpolation** : transitions fluides entre les positions, à vitesse contrôlée.
+- **Interpolation** : transitions fluides entre les positions (courbe en S, mise à jour toutes les 20 ms), à vitesse contrôlée en degrés par seconde. Les chevilles, qui font basculer le poids, sont limitées à 80°/s pour garder la marche stable.
 - **Machine d'états** : `IDLE`, `WALKING`, `STOPPING`, `ESTOP`, avec des conditions de garde (`armed`, `atNeutral`, `isDuck`, `eStop`). Par exemple, la marche n'est acceptée que si le robot est armé et en position neutre.
 - **Poses** : neutre, canard, attaque, canard + attaque.
 - **Démarche** : générée par interpolation entre des positions clés (frames).
-- **Communication** : un même parseur traite les commandes venant du port USB (pour les tests) ou de l'ESP32.
+- **Communication** : un même parseur traite les commandes venant du port USB (pour les tests) ou de l'ESP32 (`Serial1`, 115 200 bauds). Après chaque changement d'état, la Mega renvoie son état réel à l'ESP32.
+- **Éditeur de frames** : depuis le moniteur série, on peut modifier une frame de la marche articulation par articulation et voir le résultat en direct sur le robot (`FEDIT`, `FJ`, `FVAL`).
+
+Principales commandes : `START`, `END`, `NEUTRAL`, `WALK` / `WALK=N`, `STOP`, `ESTOP`, `RESET`, `DUCK`, `ATTACK`, `DUCKATTACK`, `SPEED=xx`, `GAIT=yy`, `STATUS`, `HELP`.
 
 <p align="center"><img src="images/machine_etats.jpg" width="500"></p>
 
@@ -112,12 +115,14 @@ Code en C++ Arduino, écrit sans bibliothèque de robotique (seulement `Servo.h`
 
 ## 6. Interface de pilotage Wi-Fi (ESP32)
 
+Code : [`code/brat_esp32/brat_esp32.ino`](code/brat_esp32/brat_esp32.ino)
+
 - L'ESP32 crée son propre réseau Wi-Fi (`BRAT_ROBOT`). On s'y connecte avec n'importe quel téléphone et on ouvre `192.168.4.1` dans le navigateur, sans application à installer.
 - Le serveur web a 4 routes : la page (`/`), l'état du robot en JSON (`/status`, lu toutes les 700 ms), les commandes (`/cmd?c=...`) et les réglages (`/set?param=...`).
 - Quatre modes : Test (démarrage, marche, arrêt, pose neutre, arrêt d'urgence), Attaque, Canard et Capteur.
 - Les boutons se bloquent selon l'état du robot, et l'arrêt d'urgence est disponible partout.
 - Mode clair et sombre, français et anglais, réglage du volume, barre d'état (état du robot et connexion).
-- Chaque commande est envoyée à la Mega par la liaison UART.
+- Chaque commande est envoyée à la Mega par la liaison UART (`Serial2` de l'ESP32, GPIO 16 et 17).
 
 | Accueil | Modes |
 |---|---|
@@ -154,7 +159,8 @@ La tête regroupe toute l'électronique embarquée : Arduino Mega, ESP32, DFPlay
 ### Écran OLED et expressions
 
 - Afficheur Newhaven NHD-3.12-25664UCW2 (SSD1322, 256 x 64 pixels), piloté par l'ESP32 en SPI 4 fils avec la bibliothèque U8g2 (SCLK 12, MOSI 13, CS 14, DC 27, RES 26).
-- Les yeux sont dessinés par le code, ce qui permet de les animer : yeux carrés qui bougent et clignent en mode normal, yeux ovales en mode canard, yeux mi-clos avec « Z Z Z » au repos.
+- Les yeux sont dessinés par le code, ce qui permet de les animer : yeux carrés qui regardent autour et clignent en mode normal (et rebondissent pendant la marche), yeux ovales en mode canard, yeux mi-clos avec « Z Z Z » quand le robot est désarmé, yeux en X pendant l'attaque et l'arrêt d'urgence.
+- L'affichage est rafraîchi environ 25 fois par seconde sans bloquer le serveur web.
 - L'expression change avec les commandes reçues, en même temps que les sons.
 
 | Visage | Capteur en façade | Pose canard |
@@ -180,6 +186,7 @@ Le robot marche aujourd'hui en boucle ouverte. Le dernier chapitre du rapport pr
 docs/     rapport complet du projet (156 pages)
 cao/      fichiers Autodesk Inventor du boîtier de la tête et du couvercle
 images/   photos, vues CAO, résultats FEA, PCB, interface
+code/     code embarqué : brat_mega (Arduino Mega) et brat_esp32 (ESP32)
 ```
 
 ## Ressources externes (non incluses ici)
