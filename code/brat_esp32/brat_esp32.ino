@@ -60,6 +60,12 @@ int uiGait  = 100;
 const char* uiState  = "IDLE";
 bool        uiNeutral = false;
 
+// modules capteur + audio (miroir de la Mega)
+int  uiDist    = -1;     // distance recue de la Mega (D:xx), -1 = pas de mesure
+int  uiThresh  = 40;     // seuil d'arret en cm
+int  uiVolume  = 20;     // volume DFPlayer 0-30
+bool uiSensor  = false;  // capteur actif ou non
+
 // ===== Helpers =====
 void sendToMegaLine(const String& line) {
   Link.print(line);
@@ -73,7 +79,12 @@ String jsonStatus() {
   s += "\"state\":\"";  s += uiState;         s += "\",";
   s += "\"speed\":";    s += String(uiSpeed); s += ",";
   s += "\"gait\":";     s += String(uiGait);  s += ",";
-  s += "\"neutral\":";  s += uiNeutral ? "true" : "false";
+  s += "\"neutral\":";  s += uiNeutral ? "true" : "false"; s += ",";
+  s += "\"armed\":";    s += robotArmed ? "true" : "false"; s += ",";
+  s += "\"dist\":";     s += String(uiDist);   s += ",";
+  s += "\"distThresh\":"; s += String(uiThresh); s += ",";
+  s += "\"volume\":";   s += String(uiVolume); s += ",";
+  s += "\"sensor\":";   s += uiSensor ? "true" : "false";
   s += "}";
   return s;
 }
@@ -98,6 +109,10 @@ void readMegaStatus() {
           else if (st == "ESTOP")    uiState = "ESTOP";
           Serial.print("[<-MEGA] "); Serial.println(linkBuf);
         }
+      }
+      // distance du capteur : D:42
+      else if (linkBuf.startsWith("D:")) {
+        uiDist = linkBuf.substring(2).toInt();
       }
       linkBuf = "";
     } else {
@@ -131,6 +146,20 @@ void handleSet() {
     if (g > 120) g = 120;
     uiGait = g;
     sendToMegaLine("GAIT=" + String(uiGait));
+  }
+  if (server.hasArg("dist")) {
+    int d = server.arg("dist").toInt();
+    if (d < 10) d = 10;
+    if (d > 100) d = 100;
+    uiThresh = d;
+    sendToMegaLine("DIST=" + String(uiThresh));
+  }
+  if (server.hasArg("volume")) {
+    int v = server.arg("volume").toInt();
+    if (v < 0) v = 0;
+    if (v > 30) v = 30;
+    uiVolume = v;
+    sendToMegaLine("VOL=" + String(uiVolume));
   }
   server.send(200, "application/json", jsonStatus());
 }
@@ -359,6 +388,15 @@ void handleCmd() {
     eyeDuck       = true;   // returns to duck after attack expires
     attackExprEnd = millis() + 4500;
     sendToMegaLine("DUCKATTACK");
+  } else if (c == "quack") {
+    sendToMegaLine("QUACK");
+  } else if (c == "sensoron") {
+    uiSensor = true;
+    sendToMegaLine("SENSOR=1");
+  } else if (c == "sensoroff") {
+    uiSensor = false;
+    uiDist   = -1;
+    sendToMegaLine("SENSOR=0");
   }
 
   server.send(200, "application/json", jsonStatus());

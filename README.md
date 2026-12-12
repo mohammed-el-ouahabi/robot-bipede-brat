@@ -186,8 +186,12 @@ Le robot marche aujourd'hui en boucle ouverte. Le dernier chapitre du rapport pr
 docs/     rapport complet du projet (156 pages)
 cao/      fichiers Autodesk Inventor du boîtier de la tête et du couvercle
 images/   photos, vues CAO, résultats FEA, PCB, interface
-code/     code embarqué : brat_mega (Arduino Mega) et brat_esp32 (ESP32)
+code/     code embarqué : brat_mega (Arduino Mega) et brat_esp32 (ESP32 + webpage.h)
 ```
+
+**Note sur le code :** la version finale du code des modules capteur et audio, ainsi que la page de l'interface (`webpage.h`), n'ont pas été conservées. Ces parties ont été réécrites à partir du rapport (mêmes broches, même protocole `M:` / `D:` entre les deux cartes, mêmes sons) et ajoutées au code d'origine. Elles compilent, mais n'ont pas été retestées sur le robot.
+
+Pour compiler : Arduino IDE avec les bibliothèques **Servo** et **DFRobotDFPlayerMini** (Mega), **U8g2** et le support des cartes **ESP32** (ESP32).
 
 ## Ressources externes (non incluses ici)
 

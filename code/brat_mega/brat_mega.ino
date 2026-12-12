@@ -1,4 +1,5 @@
 #include <Servo.h>
+#include <DFRobotDFPlayerMini.h>
 
 // ===================== TYPES =====================
 enum JointIndex { RA=0, RK=1, RH=2, LA=3, LK=4, LH=5, JOINT_COUNT=6 };
@@ -236,6 +237,99 @@ void sendStatus() {
   Serial1.println(atNeutral ? F("1") : F("0"));
 }
 
+// ===================== MODULES : AUDIO (DFPlayer Mini) =====================
+// DFPlayer sur Serial3 (TX3=14 -> RX module via 1k, RX3=15 <- TX module), 9600 bauds
+// Sons sur la microSD (copier dans l'ordre) :
+// 0001 obstacle / 0002 start / 0003 end / 0004 neutre / 0005 transition / 0006 canard / 0007 attaque
+DFRobotDFPlayerMini dfp;
+bool dfpOk = false;
+int  volumeDfp = 20;            // 0 a 30
+
+int  sonEnAttente = 0;          // 2e son a jouer apres le 1er (transition puis mode)
+unsigned long sonAttenteMax = 0;
+
+enum Son { SON_OBSTACLE=1, SON_START=2, SON_END=3, SON_NEUTRE=4, SON_TRANSITION=5, SON_CANARD=6, SON_ATTAQUE=7 };
+
+void jouerSon(int n) {
+  if (!dfpOk) return;
+  sonEnAttente = 0;
+  dfp.play(n);
+}
+
+// joue a puis b quand a est fini
+void jouerDeuxSons(int a, int b) {
+  if (!dfpOk) return;
+  dfp.play(a);
+  sonEnAttente  = b;
+  sonAttenteMax = millis() + 3000;   // securite si on ne recoit pas "fin de lecture"
+}
+
+void majAudio() {
+  if (!dfpOk || sonEnAttente == 0) return;
+  bool fini = false;
+  if (dfp.available() && dfp.readType() == DFPlayerPlayFinished) fini = true;
+  if (millis() >= sonAttenteMax) fini = true;
+  if (fini) {
+    dfp.play(sonEnAttente);
+    sonEnAttente = 0;
+  }
+}
+
+// ===================== MODULES : CAPTEUR (HC-SR04 v2.0) =====================
+// Version a 1 seule broche SIG : sortie pour l'impulsion, puis entree pour l'echo
+const int US_PIN = 50;
+
+bool capteurActif  = false;     // active/desactive depuis l'interface
+int  seuilCm       = 40;        // seuil bas : en dessous le robot s'arrete
+const int HYST_CM  = 5;         // seuil haut = seuil bas + 5 cm
+int  derniereDist  = -1;
+bool obstacleSonJoue = false;   // pour jouer l'avertissement une seule fois
+unsigned long prochaineMesure = 0;
+
+// retourne la distance en cm, ou -1 si pas d'echo
+int mesurerDistanceCm() {
+  pinMode(US_PIN, OUTPUT);
+  digitalWrite(US_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(US_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(US_PIN, LOW);
+  pinMode(US_PIN, INPUT);
+  unsigned long t = pulseIn(US_PIN, HIGH, 30000UL);   // max 30 ms
+  if (t == 0) return -1;
+  return (int)(t / 58UL);                              // d = t/58 en cm
+}
+
+void majCapteur() {
+  if (!capteurActif) return;
+  unsigned long now = millis();
+  if (now < prochaineMesure) return;
+  prochaineMesure = now + 100;                         // 100 ms mini entre 2 mesures
+
+  int d = mesurerDistanceCm();
+  if (d <= 0) return;                                  // mesure nulle rejetee
+  derniereDist = d;
+  Serial1.print(F("D:"));                              // distance vers l'ESP32
+  Serial1.println(d);
+
+  // zone critique : on arrete la marche + avertissement (une seule fois)
+  if (d <= seuilCm) {
+    if (state == WALKING) {
+      state = STOPPING;
+      Serial.println(F("Obstacle -> STOP"));
+      sendStatus();
+    }
+    if (!obstacleSonJoue) {
+      jouerSon(SON_OBSTACLE);
+      obstacleSonJoue = true;
+    }
+  }
+  // zone libre : on peut re-avertir au prochain obstacle
+  else if (d > seuilCm + HYST_CM) {
+    obstacleSonJoue = false;
+  }
+}
+
 // Attach servos and hold center — user must press NEUTRAL before walking
 void startRobot() {
   if (armed) return;
@@ -301,6 +395,7 @@ void applyKey(char k) {
   if (eStop) return;
 
   if (k == 'a' && !armed) {
+    jouerSon(SON_START);
     startRobot();
     Serial.println(F("STARTED. Press NEUTRAL before walking."));
     return;
@@ -312,6 +407,7 @@ void applyKey(char k) {
     if (!atNeutral) { Serial.println(F("WALK rejected — press NEUTRAL first.")); sendStatus(); return; }
     walkCyclesRemaining = 10;
     walkFrameIndex = 0;
+    obstacleSonJoue = false;
     atNeutral = false;
     state = WALKING;
     Serial.println(F("WALK: 10 cycles."));
@@ -321,6 +417,7 @@ void applyKey(char k) {
     Serial.println(F("STOPPING..."));
     sendStatus();
   } else if (k == 'n') {
+    jouerDeuxSons(SON_TRANSITION, SON_NEUTRE);
     state = IDLE;
     goPose(POSE_NEUTRAL);
     atNeutral = true;
@@ -351,6 +448,11 @@ void printHelp() {
   Serial.println(F("  GAIT=yy  = set gait   (40-120 %)"));
   Serial.println(F("  >> SPEED and GAIT only work when IDLE"));
   Serial.println(F("--------------------------------------------"));
+  Serial.println(F("  SENSOR=1/0 = capteur ultrason ON/OFF"));
+  Serial.println(F("  DIST=xx  = seuil d'arret (10-100 cm)"));
+  Serial.println(F("  VOL=xx   = volume audio (0-30)"));
+  Serial.println(F("  QUACK    = son du canard"));
+  Serial.println(F("--------------------------------------------"));
   Serial.println(F("  STATUS   = show state / speed / gait"));
   Serial.println(F("  HELP     = show this list"));
   Serial.println(F("--------------------------------------------"));
@@ -378,6 +480,8 @@ void printStatus() {
   Serial.print(F("  Neutral : ")); Serial.println(atNeutral ? F("YES — can walk") : F("NO  — press NEUTRAL"));
   Serial.print(F("  Speed   : ")); Serial.print((int)DEG_PER_SEC); Serial.println(F(" deg/s"));
   Serial.print(F("  Gait    : ")); Serial.print(GAIT_SCALE);       Serial.println(F(" %"));
+  Serial.print(F("  Capteur : ")); Serial.print(capteurActif ? F("ON, ") : F("OFF, ")); Serial.print(derniereDist); Serial.print(F(" cm / seuil ")); Serial.println(seuilCm);
+  Serial.print(F("  Audio   : ")); Serial.print(dfpOk ? F("OK, volume ") : F("non detecte, volume ")); Serial.println(volumeDfp);
   Serial.println(F("--------------"));
 }
 
@@ -393,8 +497,8 @@ void applyLine(const String &lineIn) {
   if (u == "STATUS") { printStatus(); return; }
 
   // Buttons
-  if (u == "START") { if (!eStop) { startRobot(); Serial.println(F("STARTED.")); } return; }
-  if (u == "END")   { if (!eStop) { endRobot();   Serial.println(F("DISARMED.")); } return; }
+  if (u == "START") { if (!eStop && !armed) { jouerSon(SON_START); startRobot(); Serial.println(F("STARTED.")); } return; }
+  if (u == "END")   { if (!eStop && armed)  { jouerSon(SON_END);   endRobot();   Serial.println(F("DISARMED.")); } return; }
 
   if (u == "ATTACK") {
     if (eStop) return;
@@ -402,6 +506,7 @@ void applyLine(const String &lineIn) {
     if (!armed) startRobot();
     state = IDLE;
     atNeutral = false;
+    jouerSon(SON_ATTAQUE);
     Serial.println(F("Attack: crouch..."));
     goPoseRaw(ATTACK_POSE1_RAW);
     Serial.println(F("Attack: headbutt!"));
@@ -424,6 +529,7 @@ void applyLine(const String &lineIn) {
     if (!armed) startRobot();
     state = IDLE;
     atNeutral = false;
+    jouerSon(SON_ATTAQUE);
     Serial.println(F("Duck attack: crouch..."));
     goPoseRaw(ATTACK_POSE1_RAW);
     Serial.println(F("Duck attack: headbutt!"));
@@ -445,6 +551,7 @@ void applyLine(const String &lineIn) {
     if (!armed) startRobot();
     state = IDLE;
     atNeutral = false;
+    jouerDeuxSons(SON_TRANSITION, SON_CANARD);
     goPoseRaw(DUCK_RAW);
     Serial.println(F("Duck pose."));
     sendStatus();
@@ -464,6 +571,7 @@ void applyLine(const String &lineIn) {
     n = clampInt(n, 1, 20);
     walkCyclesRemaining = n;
     walkFrameIndex = 0;
+    obstacleSonJoue = false;
     atNeutral = false;
     state = WALKING;
     Serial.print(F("WALK: ")); Serial.print(n); Serial.println(F(" cycles."));
@@ -501,6 +609,30 @@ void applyLine(const String &lineIn) {
     g = clampInt(g, 40, 120);
     GAIT_SCALE = g;
     Serial.print(F("Gait = ")); Serial.print(GAIT_SCALE); Serial.println(F(" %"));
+    return;
+  }
+
+  // ---- Modules : capteur + audio ----
+  if (u == "QUACK") { jouerSon(SON_CANARD); return; }
+
+  if (u.startsWith("SENSOR=")) {
+    capteurActif = (u.substring(7).toInt() == 1);
+    if (!capteurActif) derniereDist = -1;
+    obstacleSonJoue = false;
+    Serial.print(F("Capteur ")); Serial.println(capteurActif ? F("ON") : F("OFF"));
+    return;
+  }
+
+  if (u.startsWith("DIST=")) {
+    seuilCm = clampInt(u.substring(5).toInt(), 10, 100);
+    Serial.print(F("Seuil = ")); Serial.print(seuilCm); Serial.println(F(" cm"));
+    return;
+  }
+
+  if (u.startsWith("VOL=")) {
+    volumeDfp = clampInt(u.substring(4).toInt(), 0, 30);
+    if (dfpOk) dfp.volume(volumeDfp);
+    Serial.print(F("Volume = ")); Serial.println(volumeDfp);
     return;
   }
 
@@ -655,6 +787,19 @@ void setup() {
   // Float pins until START (prevents random power-on motion)
   for (int j = 0; j < JOINT_COUNT; j++) pinMode(JOINT_PIN[j], INPUT);
 
+  // capteur ultrason
+  pinMode(US_PIN, INPUT);
+
+  // DFPlayer sur Serial3
+  Serial3.begin(9600);
+  if (dfp.begin(Serial3)) {
+    dfpOk = true;
+    dfp.volume(volumeDfp);
+    Serial.println(F("DFPlayer OK."));
+  } else {
+    Serial.println(F("DFPlayer non detecte (carte SD ? cablage ?)."));
+  }
+
   Serial.println(F("MEGA READY."));
   printHelp();
 }
@@ -663,6 +808,10 @@ void loop() {
   // Read both command sources
   readStreamChars(Serial,  bufUSB);
   readStreamChars(Serial1, bufESP);
+
+  // modules (tournent meme si le robot n'est pas arme)
+  majCapteur();
+  majAudio();
 
   if (!armed) { delay(20); return; }
   if (state == ESTOP) { delay(50); return; }
